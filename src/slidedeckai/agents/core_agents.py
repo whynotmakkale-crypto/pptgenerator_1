@@ -64,11 +64,6 @@ class PlanGeneratorOrchestrator:
                      model_name: Optional[str] = None) -> ResearchPlan:
         """Existing logic with FIX #1: Validate layouts upfront. Added support for extracted content."""
         
-        # DEMO MODE
-        if user_query.lower() == "ai agents in 2030" and (not self.api_key or self.api_key.startswith('sk-fake')):
-            logger.info("🤖 DEMO MODE: Generating mock plan for 'ai agents in 2030'")
-            return self._generate_mock_plan(user_query, template_layouts)
-
         # Override model if provided
         if model_name:
             self.model = model_name
@@ -172,6 +167,7 @@ Your task:
 4. Use multi-content for icon grids
 5. Rotate through layouts - USE ALL AVAILABLE
 6. ENSURE diversity - avoid 3 consecutive same layouts
+7. MANDATORY: You MUST use at least one chart layout and one table layout if available.
 
 Return ONLY valid JSON:
 {{
@@ -207,12 +203,16 @@ REMEMBER: layout_idx MUST be an integer between {min_idx} and {max_idx}."""
                 
                 # ✅ FIX #6: STRICT VALIDATION
                 validated = []
+                used_types = set()
+
                 for i, a in enumerate(assignments):
                     if i >= len(topics):
                         break
                     
                     layout_idx = a.get('layout_idx')
-                    
+                    content_type = a.get('content_type', topics[i].get('best_content', 'bullets'))
+                    used_types.add(content_type)
+
                     # Ensure integer
                     if not isinstance(layout_idx, int):
                         try:
@@ -230,13 +230,22 @@ REMEMBER: layout_idx MUST be an integer between {min_idx} and {max_idx}."""
                         'title': topics[i]['title'],
                         'purpose': topics[i]['purpose'],
                         'layout_idx': layout_idx,
-                        'content_type': a.get('content_type', topics[i].get('best_content', 'bullets'))
+                        'content_type': content_type
                     })
                 
                 # ✅ FIX #6: Ensure we have ALL assignments
                 if len(validated) != len(topics):
                     raise ValueError(f"Expected {len(topics)} assignments, got {len(validated)}")
                 
+                # Manual Check for Diversity enforcement failure
+                if capabilities['chart_capable'] and 'chart' not in used_types and attempt < max_retries - 1:
+                     logger.warning("Diversity Check Failed: Missing Chart. Retrying...")
+                     continue # Retry to get a chart
+
+                if capabilities['table_capable'] and 'table' not in used_types and attempt < max_retries - 1:
+                     logger.warning("Diversity Check Failed: Missing Table. Retrying...")
+                     continue # Retry to get a table
+
                 logger.info(f"    LLM matched {len(validated)} topics to layouts")
                 return validated
                 
@@ -664,53 +673,6 @@ CRITICAL: All {count} topics must be DIFFERENT. Think like sections in a report.
         
         return 'bullets'
     
-    def _generate_mock_plan(self, query: str, template_layouts: Dict) -> ResearchPlan:
-        """Generate a mock plan for demo purposes"""
-        sections = []
-        # Mock 3 sections using available layouts
-        layouts = sorted([k for k in template_layouts.keys() if k != 0])
-
-        mock_data = [
-            ("The Rise of Autonomous Agents", "Introduction to AI agents and their future impact", "bullets"),
-            ("Market Size Projections", "Financial growth of the AI agent market by 2030", "chart"),
-            ("Key Industry Applications", "Where agents will be deployed: Healthcare, Finance, Coding", "icon_grid")
-        ]
-
-        for i, (title, purpose, ctype) in enumerate(mock_data):
-            layout_idx = layouts[i % len(layouts)]
-            # Create dummy specs
-            layout = template_layouts[layout_idx]
-            specs = []
-
-            # Title spec
-            specs.append(PlaceholderContentSpec(
-                placeholder_idx=0, placeholder_type="TITLE", content_type="text",
-                content_description=title, position_group="title", role="title"
-            ))
-
-            # Content spec
-            content_phs = layout['placeholders'].get('content', [])
-            if content_phs:
-                ph = content_phs[0]
-                specs.append(PlaceholderContentSpec(
-                    placeholder_idx=ph['idx'], placeholder_type=ph['type'],
-                    content_type=ctype, content_description=f"{purpose} - main content",
-                    search_queries=[SearchQuery(query=f"mock data for {title}", purpose="demo")],
-                    position_group=ph.get('position_group', ''), role="content",
-                    dimensions={'area': ph.get('area', 0)}
-                ))
-
-            sections.append(SectionPlan(
-                section_title=title, section_purpose=purpose, layout_type=layout['layout_type'],
-                layout_idx=layout_idx, layout_story="", placeholder_specs=specs,
-                total_search_queries=1, enforced_content_type=ctype
-            ))
-
-        return ResearchPlan(
-            query=query, analysis={"main_subject": "AI Agents", "context": "Future Outlook"},
-            sections=sections, search_mode="demo", total_queries=3, template_info={}
-        )
-
     def _llm_generate_search_query(self, main_query: str, purpose: str,
                                      content_type: str, role: str, extracted_content: Optional[str] = None) -> SearchQuery:
         """Existing - updated to handle content extraction source"""
